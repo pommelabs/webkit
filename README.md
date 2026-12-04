@@ -49,12 +49,13 @@ quick.
 
 ## Releases
 
-Releases are tagged `<webkit version>-<revision>`, such as `2.54.4-1`; the
+Releases are named `<webkit version>-<revision>`, such as `2.54.4-1`; the
 revision counts changes to our patches and C API on one WebKit release. Each
 release has, per platform, `pomme-web-<tag>-linux-<arch>.tar.xz` with a
 `.sha256`, and `pomme-web-<tag>-source.tar.xz`, the complete corresponding
 source. To publish one, bump `POMME_WEB_REVISION` (or the WebKit version) in
-`webkit.env` and push the tag; CI builds, tests and uploads.
+`webkit.env` and merge to `main`; CI builds, tests and publishes it. Pushes
+to `main` that leave `webkit.env` alone publish nothing.
 
 ## Platforms
 
