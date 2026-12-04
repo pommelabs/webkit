@@ -2,7 +2,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ['*-*']
   pull_request:
   workflow_dispatch:
 
@@ -106,30 +105,42 @@ jobs:
             dist/*.png
           if-no-files-found: ignore
 
+  # A push to main publishes the release webkit.env names, once: bumping
+  # POMME_WEB_REVISION (or the WebKit version) there makes a new one.
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: linux
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Check the tag
-        run: |
-          source webkit.env
-          test "$GITHUB_REF_NAME" = "$WEBKIT_VERSION-$POMME_WEB_REVISION" ||
-            { echo "::error::tag $GITHUB_REF_NAME does not match webkit.env ($WEBKIT_VERSION-$POMME_WEB_REVISION)"; exit 1; }
-      - name: Publish
+      - name: Release name
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          source webkit.env
+          tag="$WEBKIT_VERSION-$POMME_WEB_REVISION"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $tag exists; nothing to publish."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.tag.outputs.exists != 'true'
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        if: steps.tag.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
           cd dist
           ls -l
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --title "pomme-web $GITHUB_REF_NAME" \
-            --notes "WPE WebKit ${GITHUB_REF_NAME%-*} with libpomme-web, for pomme. Checksums are in the .sha256 files. See NOTICE.md in each archive for licences; the -source archive is the complete corresponding source." \
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "pomme-web $TAG" \
+            --notes "WPE WebKit ${TAG%-*} with libpomme-web, for pomme. Checksums are in the .sha256 files. See NOTICE.md in each archive for licences; the -source archive is the complete corresponding source." \
             pomme-web-*.tar.xz pomme-web-*.sha256
