@@ -1,0 +1,135 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['*-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # A cold WebKit build takes most of the six hours a job may run; with a
+    # warm ccache it takes minutes.
+    timeout-minutes: 350
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESS: 'true'
+      CCACHE_SLOPPINESS: pch_defines,time_macros,include_file_mtime,include_file_ctime
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            cmake ninja-build ccache clang lld gperf ruby unifdef perl python3 patchelf pkg-config \
+            libglib2.0-dev glib-networking libsoup-3.0-dev libicu-dev libharfbuzz-dev libfreetype-dev \
+            libfontconfig-dev libsqlite3-dev libxml2-dev libjpeg-dev libpng-dev libwebp-dev \
+            libepoxy-dev libegl-dev libgcrypt20-dev libtasn1-6-dev zlib1g-dev libxkbcommon-dev \
+            libinput-dev libudev-dev fonts-dejavu-core libegl1 libgles2 libegl-mesa0
+
+      - name: Cache key
+        id: key
+        run: |
+          source webkit.env
+          echo "webkit=$WEBKIT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "patches=${{ hashFiles('patches/**', 'scripts/build-webkit.sh') }}" >> "$GITHUB_OUTPUT"
+
+      # ccache is saved even when the build fails or times out, so a cold
+      # build that runs out of time finishes on the next run.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.arch }}-${{ steps.key.outputs.webkit }}-${{ steps.key.outputs.patches }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.arch }}-${{ steps.key.outputs.webkit }}-${{ steps.key.outputs.patches }}-
+            ccache-${{ matrix.arch }}-${{ steps.key.outputs.webkit }}-
+            ccache-${{ matrix.arch }}-
+
+      - name: Build WebKit
+        run: |
+          ccache -z
+          # Stop well before the job's time limit so the cache below is saved.
+          timeout 320m scripts/build-webkit.sh "$RUNNER_TEMP/work" "$RUNNER_TEMP/work/install"
+          ccache -s
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.arch }}-${{ steps.key.outputs.webkit }}-${{ steps.key.outputs.patches }}-${{ github.run_id }}
+
+      - name: Build libpomme-web
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/shim" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/work/install"
+          ninja -C "$RUNNER_TEMP/shim"
+
+      - name: Package
+        env:
+          SOURCE_ARCHIVE: ${{ matrix.arch == 'x86_64' && '1' || '0' }}
+        run: WORK_DIR="$RUNNER_TEMP/work" scripts/package.sh "$RUNNER_TEMP/work/install" "$RUNNER_TEMP/shim" dist
+
+      # The smoke test runs from the unpacked archive, as pomme would, so it
+      # also checks that the archive is self-contained.
+      - name: Smoke test
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar -xJf dist/pomme-web-*-linux-${{ matrix.arch }}.tar.xz -C "$RUNNER_TEMP/unpacked"
+          "$RUNNER_TEMP"/unpacked/pomme-web-*/bin/pomme-web-smoke "dist/smoke-${{ matrix.arch }}.png"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pomme-web-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.xz
+            dist/*.sha256
+            dist/*.png
+          if-no-files-found: ignore
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the tag
+        run: |
+          source webkit.env
+          test "$GITHUB_REF_NAME" = "$WEBKIT_VERSION-$POMME_WEB_REVISION" ||
+            { echo "::error::tag $GITHUB_REF_NAME does not match webkit.env ($WEBKIT_VERSION-$POMME_WEB_REVISION)"; exit 1; }
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          ls -l
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --title "pomme-web $GITHUB_REF_NAME" \
+            --notes "WPE WebKit ${GITHUB_REF_NAME%-*} with libpomme-web, for pomme. Checksums are in the .sha256 files. See NOTICE.md in each archive for licences; the -source archive is the complete corresponding source." \
+            pomme-web-*.tar.xz pomme-web-*.sha256
