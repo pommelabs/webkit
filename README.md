@@ -27,7 +27,9 @@ state changes, script results and script messages arrive through the view's
 callback.
 
 Pages draw with Skia on the CPU into shared memory, through WPE's headless
-platform, so no GPU or display server is needed. Set `POMME_WEB_GPU=1` to let
+platform, so no GPU or display server is needed. WebKit still loads EGL and
+OpenGL ES at start-up, so the machine needs them (on Debian and Ubuntu,
+`libegl1`, `libgles2` and `libegl-mesa0`, which desktop installs have). Set `POMME_WEB_GPU=1` to let
 WebKit use the GPU where one is available.
 
 ## Building

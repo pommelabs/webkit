@@ -509,13 +509,13 @@ static void free_call(call *c)
     g_free(c);
 }
 
-#define CALL(name, body)                                                                           \
+#define CALL(name, ...)                                                                           \
     static void name(void *p)                                                                      \
     {                                                                                              \
         call *c = p;                                                                               \
         pomme_web_view *view = c->view;                                                            \
         (void)view;                                                                                \
-        body;                                                                                      \
+        __VA_ARGS__;                                                                               \
         free_call(c);                                                                              \
     }
 
@@ -830,7 +830,7 @@ void pomme_web_view_key(pomme_web_view *view, uint32_t keyval, int pressed)
 }
 
 CALL(do_insert_text, webkit_web_view_execute_editing_command_with_argument(
-                         view->web_view, WEBKIT_EDITING_COMMAND_INSERT_TEXT, c->s1))
+                         view->web_view, "InsertText", c->s1))
 
 void pomme_web_view_insert_text(pomme_web_view *view, const char *text)
 {

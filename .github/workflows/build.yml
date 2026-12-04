@@ -44,7 +44,7 @@ jobs:
             libglib2.0-dev glib-networking libsoup-3.0-dev libicu-dev libharfbuzz-dev libfreetype-dev \
             libfontconfig-dev libsqlite3-dev libxml2-dev libjpeg-dev libpng-dev libwebp-dev \
             libepoxy-dev libegl-dev libgcrypt20-dev libtasn1-6-dev zlib1g-dev libxkbcommon-dev \
-            libinput-dev libudev-dev fonts-dejavu-core
+            libinput-dev libudev-dev fonts-dejavu-core libegl1 libgles2 libegl-mesa0
 
       - name: Cache key
         id: key
