@@ -23,11 +23,14 @@ tag="$WEBKIT_VERSION-$POMME_WEB_REVISION"
 name="pomme-web-$tag-linux-$arch"
 stage="$out/$name"
 rm -rf "$stage"
-mkdir -p "$stage"/{lib,libexec/wpe-webkit-2.0,include,bin,share/licenses}
+mkdir -p "$stage"/{lib/wpe-webkit-2.0/injected-bundle,libexec/wpe-webkit-2.0,include,bin,share/licenses}
 
 # WebKit, its platform library and helper processes, and the C API.
 cp -a "$prefix"/lib/libWPE*.so* "$stage/lib/"
 cp -a "$prefix"/libexec/wpe-webkit-2.0/* "$stage/libexec/wpe-webkit-2.0/"
+# The web process loads this into every page: it carries script messages
+# and other UI-process features.
+cp -a "$prefix"/lib/wpe-webkit-2.0/injected-bundle/*.so "$stage/lib/wpe-webkit-2.0/injected-bundle/"
 cp -a "$shim"/libpomme-web.so* "$stage/lib/"
 cp "$shim"/pomme-web-smoke "$stage/bin/"
 cp "$here/api/pomme_web.h" "$stage/include/"
@@ -71,6 +74,7 @@ done
 for f in $(elfs); do
     case "$f" in
         "$stage"/lib/gio/modules/*) rpath='$ORIGIN/../..' ;;
+        "$stage"/lib/wpe-webkit-2.0/injected-bundle/*) rpath='$ORIGIN/../..' ;;
         "$stage"/lib/*) rpath='$ORIGIN' ;;
         "$stage"/libexec/*) rpath='$ORIGIN/../../lib' ;;
         "$stage"/bin/*) rpath='$ORIGIN/../lib' ;;

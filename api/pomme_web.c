@@ -145,6 +145,10 @@ static void set_up_environment(void)
         if (g_file_test(gio, G_FILE_TEST_IS_DIR))
             g_setenv("GIO_EXTRA_MODULES", gio, FALSE);
         g_free(gio);
+        char *bundle = g_build_filename(lib, "wpe-webkit-2.0", "injected-bundle", NULL);
+        if (g_file_test(bundle, G_FILE_TEST_IS_DIR))
+            g_setenv("WEBKIT_INJECTED_BUNDLE_PATH", bundle, FALSE);
+        g_free(bundle);
         g_free(lib);
     }
     /* Most machines pomme runs on, CI runners included, have no GPU that
