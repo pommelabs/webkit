@@ -2,7 +2,15 @@ name: Build
 on:
   push:
     branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      - 'NOTICE.md'
   pull_request:
+    paths:
+      - '**'
+      - '!**.md'
+      - 'NOTICE.md'
   workflow_dispatch:
 
 permissions:
