@@ -26,6 +26,7 @@ struct pomme_web_view {
     WPEView *wpe_view;
     WebKitUserContentManager *content;
     GHashTable *handlers; /* name -> signal handler id */
+    GHashTable *schemes;  /* schemes the view handles, lowercased */
     pomme_web_callback callback;
     void *user_data;
     uint64_t pending_navigation;
@@ -40,6 +41,10 @@ static WebKitNetworkSession *network_session;
 static uint64_t next_id = 1;
 /* Views not yet freed, so late async results can tell. WebKit thread only. */
 static GHashTable *live_views;
+/* Schemes registered with the web context, and the requests in them that
+ * wait for an answer (id -> WebKitURISchemeRequest). WebKit thread only. */
+static GHashTable *context_schemes;
+static GHashTable *scheme_requests;
 
 static uint64_t new_id(void)
 {
@@ -181,6 +186,9 @@ static gpointer webkit_main(gpointer p)
     } else {
         wpe_display_set_primary(display);
         live_views = g_hash_table_new(NULL, NULL);
+        context_schemes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        scheme_requests = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
+                                                g_object_unref);
         web_context = webkit_web_context_new();
         if (args->data_dir) {
             char *data = g_build_filename(args->data_dir, "data", NULL);
@@ -435,6 +443,7 @@ static void do_new(void *p)
     g_signal_connect(view->web_view, "notify::estimated-load-progress", G_CALLBACK(on_notify),
                      view);
     g_signal_connect(view->wpe_view, "buffer-rendered", G_CALLBACK(on_buffer_rendered), view);
+    g_object_set_data(G_OBJECT(view->web_view), "pomme-web-view", view);
     g_hash_table_add(live_views, view);
 }
 
@@ -447,6 +456,7 @@ pomme_web_view *pomme_web_view_new(const pomme_web_view_options *options,
     view->callback = callback;
     view->user_data = user_data;
     view->handlers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    view->schemes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     new_args a = {0};
     a.view = view;
     memcpy(&a.options, options,
@@ -473,6 +483,8 @@ static void do_free(void *p)
         webkit_user_content_manager_unregister_script_message_handler(view->content, name, NULL);
     }
     g_hash_table_destroy(view->handlers);
+    g_hash_table_destroy(view->schemes);
+    g_object_set_data(G_OBJECT(view->web_view), "pomme-web-view", NULL);
     g_object_unref(view->web_view);
     g_object_unref(view->content);
 }
@@ -760,6 +772,194 @@ void pomme_web_view_remove_message_handler(pomme_web_view *view, const char *nam
     call *c = new_call(view);
     c->s1 = g_strdup(name);
     post(do_remove_handler, c);
+}
+
+/* ---- App-provided URL schemes ------------------------------------------ */
+
+/* Schemes WebKit loads itself; an iOS web view won't hand these to an app
+ * either (+[WKWebView handlesURLScheme:]). */
+static gboolean webkit_scheme(const char *scheme)
+{
+    static const char *const own[] = {"http", "https", "file", "data", "about", "blob",
+                                      "javascript", "ws", "wss", "ftp", "webkit", "resource",
+                                      NULL};
+    for (int i = 0; own[i]; i++)
+        if (!strcmp(scheme, own[i]))
+            return TRUE;
+    return FALSE;
+}
+
+static gboolean valid_scheme(const char *scheme)
+{
+    if (!g_ascii_isalpha(scheme[0]))
+        return FALSE;
+    for (const char *c = scheme; *c; c++)
+        if (!g_ascii_isalnum(*c) && *c != '+' && *c != '-' && *c != '.')
+            return FALSE;
+    return TRUE;
+}
+
+static void fail_request(WebKitURISchemeRequest *request, GQuark domain, int code,
+                         const char *message)
+{
+    GError *error = g_error_new_literal(domain, code, message);
+    webkit_uri_scheme_request_finish_error(request, error);
+    g_error_free(error);
+}
+
+static void append_header(const char *name, const char *value, gpointer p)
+{
+    g_string_append_printf(p, "%s: %s\n", name, value);
+}
+
+static void on_scheme_request(WebKitURISchemeRequest *request, gpointer p)
+{
+    (void)p;
+    WebKitWebView *wv = webkit_uri_scheme_request_get_web_view(request);
+    pomme_web_view *view = wv ? g_object_get_data(G_OBJECT(wv), "pomme-web-view") : NULL;
+    const char *scheme = webkit_uri_scheme_request_get_scheme(request);
+    if (!view || !view->callback || !g_hash_table_contains(view->schemes, scheme)) {
+        /* Another view's scheme: this one loads it as it would any scheme
+         * it doesn't know. */
+        fail_request(request, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL,
+                     "unsupported URL");
+        return;
+    }
+    uint64_t *key = g_new(uint64_t, 1);
+    *key = new_id();
+    g_hash_table_insert(scheme_requests, key, g_object_ref(request));
+
+    GString *headers = g_string_new(NULL);
+    SoupMessageHeaders *h = webkit_uri_scheme_request_get_http_headers(request);
+    if (h)
+        soup_message_headers_foreach(h, append_header, headers);
+    pomme_web_event e = {0};
+    e.kind = POMME_WEB_EVENT_SCHEME_REQUEST;
+    e.id = *key;
+    e.text = webkit_uri_scheme_request_get_uri(request);
+    e.name = webkit_uri_scheme_request_get_http_method(request);
+    if (!e.name)
+        e.name = "GET";
+    e.title = headers->str;
+    emit(view, &e);
+    g_string_free(headers, TRUE);
+}
+
+typedef struct {
+    pomme_web_view *view;
+    char *scheme;
+    int result;
+} scheme_args;
+
+static void do_register_scheme(void *p)
+{
+    scheme_args *a = p;
+    if (!g_hash_table_contains(context_schemes, a->scheme)) {
+        webkit_web_context_register_uri_scheme(web_context, a->scheme, on_scheme_request, NULL,
+                                               NULL);
+        /* As on iOS, where a scheme handler's pages may use fetch and are
+         * secure contexts. */
+        WebKitSecurityManager *security = webkit_web_context_get_security_manager(web_context);
+        webkit_security_manager_register_uri_scheme_as_secure(security, a->scheme);
+        webkit_security_manager_register_uri_scheme_as_cors_enabled(security, a->scheme);
+        g_hash_table_add(context_schemes, g_strdup(a->scheme));
+    }
+    g_hash_table_add(a->view->schemes, g_strdup(a->scheme));
+    a->result = 0;
+}
+
+int pomme_web_view_register_scheme(pomme_web_view *view, const char *scheme)
+{
+    if (!view || !scheme || !*scheme)
+        return -1;
+    char *lower = g_ascii_strdown(scheme, -1);
+    if (!valid_scheme(lower) || webkit_scheme(lower)) {
+        g_free(lower);
+        return -1;
+    }
+    scheme_args a = {view, lower, -1};
+    post_and_wait(do_register_scheme, &a);
+    g_free(lower);
+    return a.result;
+}
+
+typedef struct {
+    uint64_t id;
+    int status;
+    int32_t code;
+    gboolean fail;
+    char *mime_type, *headers, *domain, *message;
+    GBytes *bytes;
+} answer;
+
+static void do_answer(void *p)
+{
+    answer *a = p;
+    WebKitURISchemeRequest *request = g_hash_table_lookup(scheme_requests, &a->id);
+    if (request) {
+        if (a->fail) {
+            GQuark domain = a->domain ? g_quark_from_string(a->domain)
+                                      : g_quark_from_static_string("pomme-web");
+            fail_request(request, domain, a->code,
+                         a->message ? a->message : "the app failed the request");
+        } else {
+            GInputStream *stream = g_memory_input_stream_new_from_bytes(a->bytes);
+            WebKitURISchemeResponse *response =
+                webkit_uri_scheme_response_new(stream, (gint64)g_bytes_get_size(a->bytes));
+            webkit_uri_scheme_response_set_status(response, a->status ? a->status : 200, NULL);
+            if (a->mime_type)
+                webkit_uri_scheme_response_set_content_type(response, a->mime_type);
+            if (a->headers && *a->headers) {
+                SoupMessageHeaders *h = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+                char **lines = g_strsplit(a->headers, "\n", -1);
+                for (char **l = lines; *l; l++) {
+                    char *colon = strchr(*l, ':');
+                    if (!colon || colon == *l)
+                        continue;
+                    *colon = 0;
+                    soup_message_headers_append(h, g_strstrip(*l), g_strstrip(colon + 1));
+                }
+                g_strfreev(lines);
+                /* The response takes over the headers. */
+                webkit_uri_scheme_response_set_http_headers(response, h);
+            }
+            webkit_uri_scheme_request_finish_with_response(request, response);
+            g_object_unref(response);
+            g_object_unref(stream);
+        }
+        g_hash_table_remove(scheme_requests, &a->id);
+    }
+    g_free(a->mime_type);
+    g_free(a->headers);
+    g_free(a->domain);
+    g_free(a->message);
+    if (a->bytes)
+        g_bytes_unref(a->bytes);
+    g_free(a);
+}
+
+void pomme_web_scheme_request_finish(uint64_t id, int status, const char *mime_type,
+                                     const char *headers, const void *data, size_t length)
+{
+    answer *a = g_new0(answer, 1);
+    a->id = id;
+    a->status = status;
+    a->mime_type = g_strdup(mime_type);
+    a->headers = g_strdup(headers);
+    a->bytes = g_bytes_new(data, length);
+    post(do_answer, a);
+}
+
+void pomme_web_scheme_request_fail(uint64_t id, int32_t code, const char *domain,
+                                   const char *message)
+{
+    answer *a = g_new0(answer, 1);
+    a->id = id;
+    a->fail = TRUE;
+    a->code = code;
+    a->domain = g_strdup(domain);
+    a->message = g_strdup(message);
+    post(do_answer, a);
 }
 
 /* ---- Input ------------------------------------------------------------ */
