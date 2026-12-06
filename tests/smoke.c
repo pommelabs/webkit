@@ -128,9 +128,9 @@ static int has_scheme_request(void)
     return st.scheme_request != 0;
 }
 
-static int load_finished(void)
+static int has_app_title(void)
 {
-    return st.finished;
+    return st.finished && st.title && !strcmp(st.title, "app home");
 }
 
 static int can_go_back(void)
@@ -319,17 +319,27 @@ int main(int argc, char **argv)
         pomme_web_scheme_request_finish(id, 200, "text/html", "X-Pomme: 1\n", app_page,
                                         sizeof app_page - 1);
     }
-    if (!wait_for(load_finished, 10) || !st.title || strcmp(st.title, "app home")) {
+    if (!wait_for(has_app_title, 10)) {
         fprintf(stderr, "FAIL: the app's page did not load (title %s)\n",
                 st.title ? st.title : "(none)");
         failures++;
     } else {
         printf("ok: loaded the app's page\n");
     }
+    /* A second page from the app: loads with HTML strings or bytes never
+     * join the back-forward list, but these do. */
+    static const char next_page[] = "<!doctype html><title>next</title><p>more";
     st.finished = 0;
-    st.load_id = pomme_web_view_load_html(view, "<title>next</title>", "https://example.invalid/next");
+    st.load_id = pomme_web_view_load_uri(view, "pomme-test://app/next");
+    if (wait_for(has_scheme_request, 10)) {
+        uint64_t id = st.scheme_request;
+        st.scheme_request = 0;
+        pomme_web_scheme_request_finish(id, 200, "text/html; charset=utf-8", NULL, next_page,
+                                        sizeof next_page - 1);
+    }
     if (!wait_for(can_go_back, 10)) {
-        fprintf(stderr, "FAIL: can't go back to the app's page\n");
+        fprintf(stderr, "FAIL: can't go back to the app's page (flags %u, %s)\n",
+                st.state_flags, st.uri ? st.uri : "(none)");
         failures++;
     } else {
         printf("ok: can go back\n");

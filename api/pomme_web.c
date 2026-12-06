@@ -920,6 +920,10 @@ static void do_answer(void *p)
                     soup_message_headers_append(h, g_strstrip(*l), g_strstrip(colon + 1));
                 }
                 g_strfreev(lines);
+                /* WebKit takes the MIME type from the headers once there are
+                 * any, so they need the content type too. */
+                if (a->mime_type && !soup_message_headers_get_one(h, "Content-Type"))
+                    soup_message_headers_replace(h, "Content-Type", a->mime_type);
                 /* The response takes over the headers. */
                 webkit_uri_scheme_response_set_http_headers(response, h);
             }
