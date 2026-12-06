@@ -288,11 +288,17 @@ int main(int argc, char **argv)
 
     /* An app-provided scheme: the request comes to us, our answer loads as
      * the page, and the page stays in the back-forward list. */
-    if (pomme_web_view_register_scheme(view, "https") != -1) {
+    /* Registering waits for WebKit's thread, which may be waiting for the
+     * mutex to deliver an event. */
+    pthread_mutex_unlock(&mutex);
+    int https = pomme_web_view_register_scheme(view, "https");
+    int test = pomme_web_view_register_scheme(view, "Pomme-Test");
+    pthread_mutex_lock(&mutex);
+    if (https != -1) {
         fprintf(stderr, "FAIL: registered https\n");
         failures++;
     }
-    if (pomme_web_view_register_scheme(view, "Pomme-Test")) {
+    if (test) {
         fprintf(stderr, "FAIL: could not register pomme-test\n");
         failures++;
     }

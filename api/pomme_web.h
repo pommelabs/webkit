@@ -168,7 +168,8 @@ POMME_WEB_API void pomme_web_view_stop(pomme_web_view *view);
  * network. So a page loaded this way has a back-forward list entry, as one
  * loaded with pomme_web_view_load_data does not. WebKit's own schemes
  * (http, https, file, data, about, blob and the like) can't be taken
- * over. Returns 0, or -1 if `scheme` can't be registered. */
+ * over. Returns 0, or -1 if `scheme` can't be registered. Waits for
+ * WebKit's thread, so don't call it while blocking that thread's events. */
 POMME_WEB_API int pomme_web_view_register_scheme(pomme_web_view *view, const char *scheme);
 
 /* Answers a SCHEME_REQUEST with `length` bytes of `data`. `status` is the
