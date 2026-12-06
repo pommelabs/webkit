@@ -63,6 +63,13 @@ typedef enum {
     /* The web content process went away; the view shows nothing until the
      * next load. */
     POMME_WEB_EVENT_PROCESS_TERMINATED = 6,
+    /* The page asked for a URL in a scheme the view handles (see
+     * pomme_web_view_register_scheme), for itself or for a subresource.
+     * `id` names the request, `text` is the URL, `name` the HTTP method and
+     * `title` the request's headers, one "Name: value" per line. Answer it
+     * once, from any thread, with pomme_web_scheme_request_finish or
+     * pomme_web_scheme_request_fail. */
+    POMME_WEB_EVENT_SCHEME_REQUEST = 7,
 } pomme_web_event_kind;
 
 enum {
@@ -153,6 +160,30 @@ POMME_WEB_API uint64_t pomme_web_view_reload(pomme_web_view *view);
 POMME_WEB_API uint64_t pomme_web_view_go_back(pomme_web_view *view);
 POMME_WEB_API uint64_t pomme_web_view_go_forward(pomme_web_view *view);
 POMME_WEB_API void pomme_web_view_stop(pomme_web_view *view);
+
+/* App-provided URL schemes, as WKURLSchemeHandler does them on iOS: once
+ * a view registers `scheme`, every URL in it that the view loads, the page
+ * itself or anything in it, comes to the view's callback as a
+ * SCHEME_REQUEST event, and what the answer holds is loaded as if from the
+ * network. So a page loaded this way has a back-forward list entry, as one
+ * loaded with pomme_web_view_load_data does not. WebKit's own schemes
+ * (http, https, file, data, about, blob and the like) can't be taken
+ * over. Returns 0, or -1 if `scheme` can't be registered. Waits for
+ * WebKit's thread, so don't call it while blocking that thread's events. */
+POMME_WEB_API int pomme_web_view_register_scheme(pomme_web_view *view, const char *scheme);
+
+/* Answers a SCHEME_REQUEST with `length` bytes of `data`. `status` is the
+ * HTTP status (0 means 200), `mime_type` may be NULL, and `headers` is
+ * NULL or one "Name: value" per line. */
+POMME_WEB_API void pomme_web_scheme_request_finish(uint64_t id, int status,
+                                                   const char *mime_type,
+                                                   const char *headers, const void *data,
+                                                   size_t length);
+
+/* Fails a SCHEME_REQUEST: its load fails with `message`, `code` and
+ * `domain` (NULL for pomme's own). */
+POMME_WEB_API void pomme_web_scheme_request_fail(uint64_t id, int32_t code,
+                                                 const char *domain, const char *message);
 
 /* Runs `script` in the main frame. `world` names an isolated content world,
  * NULL for the page's own. Returns the id of the SCRIPT_RESULT event. */

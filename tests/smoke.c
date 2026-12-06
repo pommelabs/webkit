@@ -27,6 +27,11 @@ static struct {
     char *title;
     char *script_result;
     char *message;
+    uint32_t state_flags;
+    char *uri;
+    uint64_t scheme_request;
+    char *scheme_url, *scheme_method;
+    int scheme_requests;
 } st;
 
 static void on_event(void *user_data, const pomme_web_event *e)
@@ -47,6 +52,17 @@ static void on_event(void *user_data, const pomme_web_event *e)
     case POMME_WEB_EVENT_STATE:
         free(st.title);
         st.title = e->title ? strdup(e->title) : NULL;
+        free(st.uri);
+        st.uri = e->text ? strdup(e->text) : NULL;
+        st.state_flags = e->flags;
+        break;
+    case POMME_WEB_EVENT_SCHEME_REQUEST:
+        free(st.scheme_url);
+        free(st.scheme_method);
+        st.scheme_url = strdup(e->text ? e->text : "");
+        st.scheme_method = strdup(e->name ? e->name : "");
+        st.scheme_request = e->id;
+        st.scheme_requests++;
         break;
     case POMME_WEB_EVENT_NAVIGATION:
         printf("navigation %llu phase %u %s%s%s\n", (unsigned long long)e->id, e->phase,
@@ -105,6 +121,27 @@ static int has_result(void)
 static int has_message(void)
 {
     return st.message != NULL;
+}
+
+static int has_scheme_request(void)
+{
+    return st.scheme_request != 0;
+}
+
+static int has_app_title(void)
+{
+    return st.finished && st.title && !strcmp(st.title, "app home");
+}
+
+static int can_go_back(void)
+{
+    return st.finished && (st.state_flags & POMME_WEB_STATE_CAN_GO_BACK);
+}
+
+static int back_on_app_page(void)
+{
+    return st.finished && st.uri && !strcmp(st.uri, "pomme-test://app/home") && st.title &&
+           !strcmp(st.title, "app home");
 }
 
 static void put32(uint8_t *p, uint32_t v)
@@ -248,6 +285,106 @@ int main(int argc, char **argv)
         else
             failures++;
     }
+
+    /* An app-provided scheme: the request comes to us, our answer loads as
+     * the page, and the page stays in the back-forward list. */
+    /* Registering waits for WebKit's thread, which may be waiting for the
+     * mutex to deliver an event. */
+    pthread_mutex_unlock(&mutex);
+    int https = pomme_web_view_register_scheme(view, "https");
+    int test = pomme_web_view_register_scheme(view, "Pomme-Test");
+    pthread_mutex_lock(&mutex);
+    if (https != -1) {
+        fprintf(stderr, "FAIL: registered https\n");
+        failures++;
+    }
+    if (test) {
+        fprintf(stderr, "FAIL: could not register pomme-test\n");
+        failures++;
+    }
+    static const char app_page[] = "<!doctype html><title>app home</title><p>from the app";
+    st.finished = 0;
+    st.load_id = pomme_web_view_load_uri(view, "pomme-test://app/home");
+    if (!wait_for(has_scheme_request, 10)) {
+        fprintf(stderr, "FAIL: no scheme request\n");
+        failures++;
+    } else {
+        printf("ok: scheme request %s %s\n", st.scheme_method, st.scheme_url);
+        if (strcmp(st.scheme_url, "pomme-test://app/home") || strcmp(st.scheme_method, "GET")) {
+            fprintf(stderr, "FAIL: expected GET pomme-test://app/home\n");
+            failures++;
+        }
+        uint64_t id = st.scheme_request;
+        st.scheme_request = 0;
+        pomme_web_scheme_request_finish(id, 200, "text/html", "X-Pomme: 1\n", app_page,
+                                        sizeof app_page - 1);
+    }
+    if (!wait_for(has_app_title, 10)) {
+        fprintf(stderr, "FAIL: the app's page did not load (title %s)\n",
+                st.title ? st.title : "(none)");
+        failures++;
+    } else {
+        printf("ok: loaded the app's page\n");
+    }
+    /* A second page from the app: loads with HTML strings or bytes never
+     * join the back-forward list, but these do. */
+    static const char next_page[] = "<!doctype html><title>next</title><p>more";
+    st.finished = 0;
+    st.load_id = pomme_web_view_load_uri(view, "pomme-test://app/next");
+    if (wait_for(has_scheme_request, 10)) {
+        uint64_t id = st.scheme_request;
+        st.scheme_request = 0;
+        pomme_web_scheme_request_finish(id, 200, "text/html; charset=utf-8", NULL, next_page,
+                                        sizeof next_page - 1);
+    }
+    if (!wait_for(can_go_back, 10)) {
+        fprintf(stderr, "FAIL: can't go back to the app's page (flags %u, %s)\n",
+                st.state_flags, st.uri ? st.uri : "(none)");
+        failures++;
+    } else {
+        printf("ok: can go back\n");
+        st.finished = 0;
+        int before = st.scheme_requests;
+        st.load_id = pomme_web_view_go_back(view);
+        /* Going back asks the app again, as WKWebView does. */
+        if (wait_for(has_scheme_request, 10)) {
+            uint64_t id = st.scheme_request;
+            st.scheme_request = 0;
+            pomme_web_scheme_request_finish(id, 0, "text/html", NULL, app_page,
+                                            sizeof app_page - 1);
+        }
+        if (!wait_for(back_on_app_page, 10)) {
+            fprintf(stderr, "FAIL: going back did not show the app's page (%s, %d request(s))\n",
+                    st.uri ? st.uri : "(none)", st.scheme_requests - before);
+            failures++;
+        } else {
+            printf("ok: went back to %s\n", st.uri);
+        }
+    }
+    /* A failed answer fails the load. */
+    st.finished = 0;
+    st.failed = 0;
+    pomme_web_view_load_uri(view, "pomme-test://app/missing");
+    if (wait_for(has_scheme_request, 10)) {
+        uint64_t id = st.scheme_request;
+        st.scheme_request = 0;
+        pomme_web_scheme_request_fail(id, 404, "test", "not here");
+    }
+    {
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        while (!st.failed && !pthread_cond_timedwait(&cond, &mutex, &deadline)) {
+        }
+    }
+    if (!st.failed) {
+        fprintf(stderr, "FAIL: a failed answer did not fail the load\n");
+        failures++;
+    } else {
+        printf("ok: a failed answer fails the load\n");
+        st.failed = 0;
+    }
+
     pthread_mutex_unlock(&mutex);
 
     pomme_web_view_free(view);
