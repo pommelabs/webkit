@@ -277,6 +277,23 @@ int main(int argc, char **argv)
             failures++;
         }
     }
+
+    /* An async body's promise is awaited, as callAsyncJavaScript does. */
+    free(st.script_result);
+    st.script_result = NULL;
+    st.script_id = pomme_web_view_call_async_js(
+        view, "return await new Promise(r => setTimeout(() => r(document.title.length * 2), 10));",
+        NULL);
+    if (!wait_for(has_result, 10)) {
+        fprintf(stderr, "FAIL: no async script result\n");
+        failures++;
+    } else {
+        printf("ok: async script result %s\n", st.script_result);
+        if (strcmp(st.script_result, "22")) {
+            fprintf(stderr, "FAIL: expected 22\n");
+            failures++;
+        }
+    }
     printf("title: %s\n", st.title ? st.title : "(none)");
 
     if (out && st.pixels) {

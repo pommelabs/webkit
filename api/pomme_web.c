@@ -692,6 +692,54 @@ uint64_t pomme_web_view_evaluate_js(pomme_web_view *view, const char *script, co
     return id;
 }
 
+static void on_async_script_done(GObject *object, GAsyncResult *result, gpointer p)
+{
+    script_request *r = p;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_call_async_javascript_function_finish(
+        WEBKIT_WEB_VIEW(object), result, &error);
+    pomme_web_event e = {0};
+    e.kind = POMME_WEB_EVENT_SCRIPT_RESULT;
+    e.id = r->id;
+    char *json = NULL;
+    if (value) {
+        if (!jsc_value_is_undefined(value))
+            json = jsc_value_to_json(value, 0);
+        e.text = json;
+        g_object_unref(value);
+    } else {
+        e.error_code = error ? (error->code ? error->code : 1) : 1;
+        e.error_domain = error ? g_quark_to_string(error->domain) : NULL;
+        e.title = error ? error->message : "script failed";
+    }
+    if (g_hash_table_contains(live_views, r->view))
+        emit(r->view, &e);
+    g_free(json);
+    g_clear_error(&error);
+    g_free(r);
+}
+
+/* WebKit runs the body as an async function and waits for the promise it
+ * returns, as WKWebView's callAsyncJavaScript does. */
+CALL(do_call_async, {
+    script_request *r = g_new0(script_request, 1);
+    r->view = view;
+    r->id = c->id;
+    webkit_web_view_call_async_javascript_function(view->web_view, c->s1, -1, NULL, c->s2, NULL,
+                                                   NULL, on_async_script_done, r);
+})
+
+uint64_t pomme_web_view_call_async_js(pomme_web_view *view, const char *body, const char *world)
+{
+    call *c = new_call(view);
+    c->id = new_id();
+    c->s1 = g_strdup(body ? body : "");
+    c->s2 = g_strdup(world);
+    uint64_t id = c->id;
+    post(do_call_async, c);
+    return id;
+}
+
 CALL(do_add_user_script, {
     WebKitUserScript *script = webkit_user_script_new(
         c->s1,

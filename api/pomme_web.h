@@ -190,6 +190,12 @@ POMME_WEB_API void pomme_web_scheme_request_fail(uint64_t id, int32_t code,
 POMME_WEB_API uint64_t pomme_web_view_evaluate_js(pomme_web_view *view, const char *script,
                                                   const char *world);
 
+/* Runs `body` as the body of an async function in the main frame and
+ * reports, in a SCRIPT_RESULT event, the value its promise settles with, or
+ * the error it rejects with. `world` is as for pomme_web_view_evaluate_js. */
+POMME_WEB_API uint64_t pomme_web_view_call_async_js(pomme_web_view *view, const char *body,
+                                                    const char *world);
+
 /* User scripts run in every page loaded after they are added. */
 POMME_WEB_API void pomme_web_view_add_user_script(pomme_web_view *view, const char *source,
                                                   int at_document_end, int main_frame_only);
