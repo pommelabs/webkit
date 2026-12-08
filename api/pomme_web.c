@@ -45,6 +45,8 @@ static GHashTable *live_views;
  * wait for an answer (id -> WebKitURISchemeRequest). WebKit thread only. */
 static GHashTable *context_schemes;
 static GHashTable *scheme_requests;
+/* Replies the page awaits, by id: WebKitScriptMessageReply. */
+static GHashTable *script_replies;
 
 static uint64_t new_id(void)
 {
@@ -388,9 +390,6 @@ static void on_script_message(WebKitUserContentManager *content, JSCValue *value
     emit(h->view, &e);
     g_free(json);
 }
-
-/* Replies the page awaits, by id: WebKitScriptMessageReply. */
-static GHashTable *script_replies;
 
 static gboolean on_script_message_with_reply(WebKitUserContentManager *content, JSCValue *value,
                                              WebKitScriptMessageReply *reply, gpointer p)
