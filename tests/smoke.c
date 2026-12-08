@@ -77,6 +77,13 @@ static void on_event(void *user_data, const pomme_web_event *e)
             st.script_result = strdup(e->text ? e->text : e->title ? e->title : "(null)");
         break;
     case POMME_WEB_EVENT_SCRIPT_MESSAGE:
+        if (e->id && e->name && !strcmp(e->name, "echo")) {
+            /* Doubles the number it is sent. */
+            char reply[32];
+            snprintf(reply, sizeof reply, "%d", 2 * atoi(e->text ? e->text : "0"));
+            pomme_web_script_message_reply(e->id, reply, NULL);
+            break;
+        }
         st.message = strdup(e->text ? e->text : "");
         break;
     case POMME_WEB_EVENT_PROCESS_TERMINATED:
@@ -235,6 +242,7 @@ int main(int argc, char **argv)
         return 1;
     }
     pomme_web_view_add_message_handler(view, "pomme");
+    pomme_web_view_add_message_handler_with_reply(view, "echo");
 
     int failures = 0;
     pthread_mutex_lock(&mutex);
@@ -291,6 +299,22 @@ int main(int argc, char **argv)
         printf("ok: async script result %s\n", st.script_result);
         if (strcmp(st.script_result, "22")) {
             fprintf(stderr, "FAIL: expected 22\n");
+            failures++;
+        }
+    }
+
+    /* A handler with a reply: postMessage's promise settles with it. */
+    free(st.script_result);
+    st.script_result = NULL;
+    st.script_id = pomme_web_view_call_async_js(
+        view, "return await window.webkit.messageHandlers.echo.postMessage(21);", NULL);
+    if (!wait_for(has_result, 10)) {
+        fprintf(stderr, "FAIL: no reply from the app\n");
+        failures++;
+    } else {
+        printf("ok: the app replied %s\n", st.script_result);
+        if (strcmp(st.script_result, "42")) {
+            fprintf(stderr, "FAIL: expected 42\n");
             failures++;
         }
     }
