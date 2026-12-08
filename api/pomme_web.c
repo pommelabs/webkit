@@ -187,6 +187,8 @@ static gpointer webkit_main(gpointer p)
         wpe_display_set_primary(display);
         live_views = g_hash_table_new(NULL, NULL);
         context_schemes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        script_replies = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
+                                               (GDestroyNotify)webkit_script_message_reply_unref);
         scheme_requests = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free,
                                                 g_object_unref);
         web_context = webkit_web_context_new();
@@ -385,6 +387,31 @@ static void on_script_message(WebKitUserContentManager *content, JSCValue *value
     e.text = json ? json : "null";
     emit(h->view, &e);
     g_free(json);
+}
+
+/* Replies the page awaits, by id: WebKitScriptMessageReply. */
+static GHashTable *script_replies;
+
+static gboolean on_script_message_with_reply(WebKitUserContentManager *content, JSCValue *value,
+                                             WebKitScriptMessageReply *reply, gpointer p)
+{
+    (void)content;
+    struct {
+        pomme_web_view *view;
+        char *name;
+    } *h = p;
+    uint64_t *key = g_new(uint64_t, 1);
+    *key = new_id();
+    g_hash_table_insert(script_replies, key, webkit_script_message_reply_ref(reply));
+    char *json = value ? jsc_value_to_json(value, 0) : NULL;
+    pomme_web_event e = {0};
+    e.kind = POMME_WEB_EVENT_SCRIPT_MESSAGE;
+    e.id = *key;
+    e.name = h->name;
+    e.text = json ? json : "null";
+    emit(h->view, &e);
+    g_free(json);
+    return TRUE;
 }
 
 /* ---- Views ------------------------------------------------------------ */
@@ -783,13 +810,21 @@ static void free_handler(gpointer p, GClosure *closure)
 
 CALL(do_add_handler, {
     if (!g_hash_table_contains(view->handlers, c->s1)) {
-        webkit_user_content_manager_register_script_message_handler(view->content, c->s1, NULL);
+        if (c->flag1)
+            webkit_user_content_manager_register_script_message_handler_with_reply(view->content,
+                                                                                   c->s1, NULL);
+        else
+            webkit_user_content_manager_register_script_message_handler(view->content, c->s1,
+                                                                        NULL);
         handler *h = g_new0(handler, 1);
         h->view = view;
         h->name = g_strdup(c->s1);
-        char *signal = g_strdup_printf("script-message-received::%s", c->s1);
-        gulong id = g_signal_connect_data(view->content, signal, G_CALLBACK(on_script_message), h,
-                                          free_handler, 0);
+        char *signal = g_strdup_printf(c->flag1 ? "script-message-with-reply-received::%s"
+                                                : "script-message-received::%s",
+                                       c->s1);
+        GCallback cb = c->flag1 ? G_CALLBACK(on_script_message_with_reply)
+                                : G_CALLBACK(on_script_message);
+        gulong id = g_signal_connect_data(view->content, signal, cb, h, free_handler, 0);
         g_free(signal);
         g_hash_table_insert(view->handlers, g_strdup(c->s1), (gpointer)(uintptr_t)id);
     }
@@ -802,6 +837,54 @@ void pomme_web_view_add_message_handler(pomme_web_view *view, const char *name)
     call *c = new_call(view);
     c->s1 = g_strdup(name);
     post(do_add_handler, c);
+}
+
+void pomme_web_view_add_message_handler_with_reply(pomme_web_view *view, const char *name)
+{
+    if (!name)
+        return;
+    call *c = new_call(view);
+    c->s1 = g_strdup(name);
+    c->flag1 = 1;
+    post(do_add_handler, c);
+}
+
+typedef struct {
+    uint64_t id;
+    char *json, *error;
+} script_reply;
+
+static void do_script_reply(void *p)
+{
+    script_reply *r = p;
+    WebKitScriptMessageReply *reply = g_hash_table_lookup(script_replies, &r->id);
+    if (reply) {
+        if (r->error) {
+            webkit_script_message_reply_return_error_message(reply, r->error);
+        } else {
+            /* The value is serialized into the page, so any context will do. */
+            static JSCContext *context;
+            if (!context)
+                context = jsc_context_new();
+            JSCValue *value = r->json ? jsc_value_new_from_json(context, r->json)
+                                      : jsc_value_new_undefined(context);
+            webkit_script_message_reply_return_value(reply, value);
+            g_object_unref(value);
+        }
+        g_hash_table_remove(script_replies, &r->id);
+    }
+    g_free(r->json);
+    g_free(r->error);
+    g_free(r);
+}
+
+void pomme_web_script_message_reply(uint64_t id, const char *json, const char *error)
+{
+    script_reply *r = g_new0(script_reply, 1);
+    r->id = id;
+    r->json = g_strdup(json);
+    r->error = g_strdup(error);
+    post(do_script_reply, r);
 }
 
 CALL(do_remove_handler, {

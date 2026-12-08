@@ -58,7 +58,10 @@ typedef enum {
      * message. */
     POMME_WEB_EVENT_SCRIPT_RESULT = 4,
     /* The page called window.webkit.messageHandlers[name].postMessage(body).
-     * `name` is the handler's name and `text` the body as JSON. */
+     * `name` is the handler's name and `text` the body as JSON. For a
+     * handler added with pomme_web_view_add_message_handler_with_reply,
+     * `id` is non-zero and the page's promise waits for
+     * pomme_web_script_message_reply with that id. */
     POMME_WEB_EVENT_SCRIPT_MESSAGE = 5,
     /* The web content process went away; the view shows nothing until the
      * next load. */
@@ -203,6 +206,15 @@ POMME_WEB_API void pomme_web_view_remove_all_user_scripts(pomme_web_view *view);
 
 /* Makes window.webkit.messageHandlers[name] available to pages. */
 POMME_WEB_API void pomme_web_view_add_message_handler(pomme_web_view *view, const char *name);
+/* Like pomme_web_view_add_message_handler, but postMessage returns a
+ * promise that settles with the app's reply. */
+POMME_WEB_API void pomme_web_view_add_message_handler_with_reply(pomme_web_view *view,
+                                                                 const char *name);
+/* Answers a SCRIPT_MESSAGE whose `id` is non-zero, from any thread: the
+ * page's promise resolves with `json` (a JSON value; NULL for undefined),
+ * or rejects with `error` when that is not NULL. */
+POMME_WEB_API void pomme_web_script_message_reply(uint64_t id, const char *json,
+                                                  const char *error);
 POMME_WEB_API void pomme_web_view_remove_message_handler(pomme_web_view *view,
                                                          const char *name);
 
